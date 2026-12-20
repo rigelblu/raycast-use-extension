@@ -7,12 +7,24 @@ export interface SkillRef {
   args: string[];
 }
 
-export interface ParserState {
-  fence: { char: "`" | "~"; len: number } | null;
-  listBlock: { headerIndent: number; headerIsListItem: boolean; firstItemIndent: number | null } | null;
+interface InlineCodeSpan {
+  start: number;
+  end: number;
+  ticks: number;
+  content: string;
 }
 
-export interface ParsedLineRefs {
+interface ParserState {
+  fence: { char: "`" | "~"; len: number } | null;
+  listBlock: {
+    headerIndent: number;
+    headerIsListItem: boolean;
+    firstItemIndent: number | null;
+    sawBlankLine: boolean;
+  } | null;
+}
+
+interface ParsedLineRefs {
   kind: "standalone-single" | "standalone-plural" | "inline" | "none";
   refs: SkillRef[];
 }
@@ -28,17 +40,17 @@ const CLOSING_FENCE_RE = /^\s*(`{3,}|~{3,})\s*$/;
 const OPENING_BACKTICK_FENCE_RE = /^\s*(`{3,})[^`]*$/;
 const OPENING_TILDE_FENCE_RE = /^\s*(~{3,}).*$/;
 const BULLET_LINE_RE = /^[ \t]*(?:[-*]|\d+\.)\s+(.*)$/;
-const STANDALONE_SINGLE_RE = /^\*{0,2}use skill:?\*{0,2}:?\s+`([^`]+)`\s*$/i;
-const STANDALONE_PLURAL_RE = /^\*{0,2}use skills:?\*{0,2}:?\s+(.+)$/i;
+const STANDALONE_SINGLE_HEAD_RE = /^\*{0,2}use skill:?\*{0,2}:?\s+$/i;
+const STANDALONE_PLURAL_HEAD_RE = /^\*{0,2}use skills:?\*{0,2}:?\s+/i;
 const PLURAL_REMAINDER_RE = /^(?:[\s,;]|(?:\b(?:and|then)\b))*$/i;
-const LIST_BLOCK_HEADER_RE = /\buse skills?\b[^`:]*:(?:\*{0,2})(?:\s*\([^)`]*\))?\s*$/i;
-const FORM1_INLINE_USE_SKILL_RE = /(?<![\w`])\*{0,2}\buse skill:?\*{0,2}:?\s*(`([^`]+)`)/gi;
-const FORM2_INLINE_USE_SKILLS_RE = /(?<![\w`])\*{0,2}\buse skills:?\*{0,2}:?/gi;
-const FORM4_SINGULAR_RE = /(?<!use\s)\bskill\b[:\s*]*(`([^`]+)`)/gi;
-const FORM4_PLURAL_RE = /(?<!use\s)\bskills\b[:\s*]*(?=`)/gi;
-const FORM5_AFTER_BACKTICK_RE = /(`([^`]+)`)\s*\*{0,2}skills?\b/gi;
-const BACKTICK_SPAN_RE = /`([^`]+)`/g;
-const BACKTICK_SPAN_STICKY_RE = /`([^`]+)`/y;
+const LIST_BLOCK_HEADER_RE =
+  /\buse skills?\*{0,2}(?::\*{0,2}|(?:\s*,\s*in order|\s*\([^)\uE000]*\))\*{0,2}:\*{0,2})(?:\s*\([^)\uE000]*\))?\s*$/i;
+const FORM1_INLINE_USE_SKILL_RE = /(?<!\w)\*{0,2}\buse skill:?\*{0,2}:?\s*(?=\uE000)/gi;
+const FORM2_INLINE_USE_SKILLS_RE = /(?<!\w)\*{0,2}\buse skills(?::\*{0,2}|\*{0,2}:|\*{0,2}\s+(?=\uE000))/gi;
+const FORM4_SINGULAR_RE = /\bskill\b[:\s*]*(?=\uE000)/gi;
+const FORM4_PLURAL_RE = /\bskills\b[:\s*]*(?=\uE000)/gi;
+const FORM4_EXCLUDED_PREFIX_RE = /[a-z]*use\s*\*{0,2}$/i;
+const FORM5_AFTER_SPAN_RE = /^\s*\*{0,2}skills?\b(?!-)/i;
 const PLURAL_SEP_STICKY_RE = /(?:[\s,;]+|\b(?:and|then)\b)+/iy;
 const COMMENTARY_DASH_RE = /\s[—–]\s/;
 
@@ -136,6 +148,9 @@ export function resolveSkill(
     if (sibling) return sibling;
   }
 
+  const primaryAgentMatch = candidates.find((candidate) => candidate.agent === targetAgent);
+  if (primaryAgentMatch) return primaryAgentMatch;
+
   const agentMatch = candidates.find((candidate) => (candidate.agents ?? [candidate.agent]).includes(targetAgent));
   if (agentMatch) return agentMatch;
 
@@ -145,7 +160,7 @@ export function resolveSkill(
 // ─────────────────────────────────────────────────────────────────────────────
 // Line & block reference parser
 
-export function createParserState(): ParserState {
+function createParserState(): ParserState {
   return { fence: null, listBlock: null };
 }
 
@@ -163,22 +178,74 @@ function measureIndent(line: string): number {
   return indent;
 }
 
-function extractKnownBacktickRefs(segment: string, knownNames: ReadonlySet<string>): SkillRef[] {
-  const refs: SkillRef[] = [];
-  for (const match of segment.matchAll(BACKTICK_SPAN_RE)) {
-    const ref = parseSkillRef(match[1]);
-    if (ref && knownNames.has(ref.skillName)) {
-      refs.push(ref);
+function scanInlineCodeSpans(line: string): { spans: InlineCodeSpan[]; masked: string } {
+  if (!line.includes("`")) {
+    return { spans: [], masked: line };
+  }
+
+  const spans: InlineCodeSpan[] = [];
+  const unclosedTicks = new Set<number>();
+  let i = 0;
+
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i += 1;
+      continue;
+    }
+
+    const openStart = i;
+    while (i < line.length && line[i] === "`") {
+      i += 1;
+    }
+    const ticks = i - openStart;
+    if (unclosedTicks.has(ticks)) continue;
+
+    let found = false;
+    let j = i;
+    while (j < line.length) {
+      if (line[j] !== "`") {
+        j += 1;
+        continue;
+      }
+      const closeStart = j;
+      while (j < line.length && line[j] === "`") {
+        j += 1;
+      }
+      if (j - closeStart === ticks) {
+        spans.push({
+          start: openStart,
+          end: j,
+          ticks,
+          content: line.slice(openStart + ticks, closeStart),
+        });
+        i = j;
+        found = true;
+        break;
+      }
+    }
+
+    if (!found) {
+      unclosedTicks.add(ticks);
     }
   }
-  return refs;
+
+  if (spans.length === 0) {
+    return { spans, masked: line };
+  }
+
+  let masked = "";
+  let cursor = 0;
+  for (const span of spans) {
+    masked += line.slice(cursor, span.start);
+    masked += "\uE000".repeat(span.end - span.start);
+    cursor = span.end;
+  }
+  masked += line.slice(cursor);
+
+  return { spans, masked };
 }
 
-export function parseLineRefs(
-  rawLine: string,
-  parserState: ParserState,
-  knownNames: ReadonlySet<string>,
-): ParsedLineRefs {
+function parseLineRefs(rawLine: string, parserState: ParserState, knownNames: ReadonlySet<string>): ParsedLineRefs {
   const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 
   if (parserState.fence !== null) {
@@ -208,121 +275,197 @@ export function parseLineRefs(
   }
 
   const trimmed = line.trim();
+  const indent = measureIndent(line);
+  const bulletMatch = line.match(BULLET_LINE_RE);
+
   if (parserState.listBlock !== null) {
     if (trimmed === "") {
-      parserState.listBlock = null;
+      if (parserState.listBlock.firstItemIndent === null && !parserState.listBlock.sawBlankLine) {
+        parserState.listBlock.sawBlankLine = true;
+      } else {
+        parserState.listBlock = null;
+      }
       return { kind: "none", refs: [] };
     }
 
-    const indent = measureIndent(line);
-    const bulletMatch = line.match(BULLET_LINE_RE);
     const { headerIndent, headerIsListItem, firstItemIndent } = parserState.listBlock;
-    const dedented =
-      (headerIsListItem && indent <= headerIndent) || (firstItemIndent !== null && indent < firstItemIndent);
-
-    if (trimmed.startsWith("#") || !bulletMatch || dedented) {
+    if (!bulletMatch) {
+      if (firstItemIndent !== null && indent > firstItemIndent && !trimmed.startsWith("#")) {
+        return { kind: "none", refs: [] };
+      }
       parserState.listBlock = null;
     } else {
-      if (parserState.listBlock.firstItemIndent === null) {
-        parserState.listBlock.firstItemIndent = indent;
-      }
-      if (indent > parserState.listBlock.firstItemIndent) {
-        return { kind: "none", refs: [] };
-      }
-
-      const content = bulletMatch[1];
-      const dashIndex = content.search(COMMENTARY_DASH_RE);
-      const targetSegment = dashIndex >= 0 ? content.slice(0, dashIndex) : content;
-      const refs = extractKnownBacktickRefs(targetSegment, knownNames);
-      return refs.length > 0 ? { kind: "inline", refs } : { kind: "none", refs: [] };
-    }
-  }
-
-  const singleMatch = trimmed.match(STANDALONE_SINGLE_RE);
-  if (singleMatch) {
-    const ref = parseSkillRef(singleMatch[1]);
-    if (ref && knownNames.has(ref.skillName)) {
-      return { kind: "standalone-single", refs: [ref] };
-    }
-    return { kind: "none", refs: [] };
-  }
-
-  const pluralMatch = trimmed.match(STANDALONE_PLURAL_RE);
-  if (pluralMatch) {
-    const rest = pluralMatch[1];
-    const rawSpans = [...rest.matchAll(BACKTICK_SPAN_RE)].map((m) => m[1]);
-    if (rawSpans.length > 0) {
-      const remainder = rest.replace(BACKTICK_SPAN_RE, " ");
-      if (PLURAL_REMAINDER_RE.test(remainder)) {
-        const refs = rawSpans.map(parseSkillRef).filter((ref): ref is SkillRef => ref !== null);
-        if (refs.some((ref) => knownNames.has(ref.skillName))) {
-          return { kind: "standalone-plural", refs };
+      const dedented =
+        (headerIsListItem && indent <= headerIndent) || (firstItemIndent !== null && indent < firstItemIndent);
+      if (dedented) {
+        parserState.listBlock = null;
+      } else {
+        if (parserState.listBlock.firstItemIndent === null) {
+          parserState.listBlock.firstItemIndent = indent;
         }
-        return { kind: "none", refs: [] };
+        if (indent > parserState.listBlock.firstItemIndent) {
+          return { kind: "none", refs: [] };
+        }
+
+        const { spans, masked } = scanInlineCodeSpans(line);
+        const bodyStart = line.length - bulletMatch[1].length;
+        const dashOffset = masked.slice(bodyStart).search(COMMENTARY_DASH_RE);
+        const limit = dashOffset >= 0 ? bodyStart + dashOffset : line.length;
+        const refs: SkillRef[] = [];
+        for (const span of spans) {
+          if (span.ticks !== 1 || span.start < bodyStart || span.end > limit) continue;
+          const ref = parseSkillRef(span.content);
+          if (ref && knownNames.has(ref.skillName)) {
+            refs.push(ref);
+          }
+        }
+        return refs.length > 0 ? { kind: "inline", refs } : { kind: "none", refs: [] };
       }
     }
   }
 
-  if (LIST_BLOCK_HEADER_RE.test(line)) {
-    parserState.listBlock = {
-      headerIndent: measureIndent(line),
-      headerIsListItem: BULLET_LINE_RE.test(line),
-      firstItemIndent: null,
-    };
+  if (indent >= 4 && !bulletMatch) {
     return { kind: "none", refs: [] };
   }
 
-  if (!line.includes("`")) {
+  if (!/skill/i.test(line)) {
+    return { kind: "none", refs: [] };
+  }
+
+  const { spans, masked } = scanInlineCodeSpans(line);
+
+  if (indent === 0 && spans.length > 0) {
+    if (
+      spans.length === 1 &&
+      spans[0].ticks === 1 &&
+      STANDALONE_SINGLE_HEAD_RE.test(line.slice(0, spans[0].start)) &&
+      line.slice(spans[0].end).trim() === ""
+    ) {
+      const ref = parseSkillRef(spans[0].content);
+      if (ref && knownNames.has(ref.skillName)) {
+        return { kind: "standalone-single", refs: [ref] };
+      }
+      return { kind: "none", refs: [] };
+    }
+
+    if (spans.every((span) => span.ticks === 1)) {
+      const pluralHead = masked.match(STANDALONE_PLURAL_HEAD_RE);
+      if (pluralHead) {
+        const remainder = masked.slice(pluralHead[0].length).replace(/\uE000+/g, " ");
+        if (PLURAL_REMAINDER_RE.test(remainder)) {
+          const refs = spans.map((span) => parseSkillRef(span.content)).filter((ref): ref is SkillRef => ref !== null);
+          if (refs.some((ref) => knownNames.has(ref.skillName))) {
+            return { kind: "standalone-plural", refs };
+          }
+          return { kind: "none", refs: [] };
+        }
+      }
+    }
+  }
+
+  const headerMatch = masked.match(LIST_BLOCK_HEADER_RE);
+  if (headerMatch) {
+    parserState.listBlock = {
+      headerIndent: indent,
+      headerIsListItem: bulletMatch !== null,
+      firstItemIndent: null,
+      sawBlankLine: false,
+    };
+  }
+
+  if (spans.length === 0) {
+    return { kind: "none", refs: [] };
+  }
+
+  const inlineLimit = headerMatch?.index ?? masked.length;
+  const maskedPrefix = inlineLimit === masked.length ? masked : masked.slice(0, inlineLimit);
+  const allSpansByStart = new Map<number, InlineCodeSpan>();
+  const singleSpans: InlineCodeSpan[] = [];
+  const singleSpansByStart = new Map<number, InlineCodeSpan>();
+
+  for (const span of spans) {
+    if (span.end > inlineLimit) break;
+    allSpansByStart.set(span.start, span);
+    if (span.ticks === 1) {
+      singleSpans.push(span);
+      singleSpansByStart.set(span.start, span);
+    }
+  }
+
+  if (singleSpans.length === 0) {
     return { kind: "none", refs: [] };
   }
 
   const seenStartIndices = new Set<number>();
   const hits: Array<{ startIndex: number; ref: SkillRef }> = [];
 
-  function addSpan(startIndex: number, rawSpan: string) {
-    if (seenStartIndices.has(startIndex)) return;
-    const ref = parseSkillRef(rawSpan);
+  function addSpan(span: InlineCodeSpan | undefined) {
+    if (!span || span.ticks !== 1 || seenStartIndices.has(span.start)) return;
+    const ref = parseSkillRef(span.content);
     if (!ref || !knownNames.has(ref.skillName)) return;
-    seenStartIndices.add(startIndex);
-    hits.push({ startIndex, ref });
+    seenStartIndices.add(span.start);
+    hits.push({ startIndex: span.start, ref });
   }
 
-  for (const match of line.matchAll(FORM1_INLINE_USE_SKILL_RE)) {
-    const backtickIndex = (match.index ?? 0) + match[0].length - match[1].length;
-    addSpan(backtickIndex, match[2]);
+  for (const match of maskedPrefix.matchAll(FORM1_INLINE_USE_SKILL_RE)) {
+    addSpan(singleSpansByStart.get((match.index ?? 0) + match[0].length));
   }
 
-  for (const match of line.matchAll(FORM2_INLINE_USE_SKILLS_RE)) {
-    const tailStart = (match.index ?? 0) + match[0].length;
-    for (const spanMatch of line.slice(tailStart).matchAll(BACKTICK_SPAN_RE)) {
-      addSpan(tailStart + (spanMatch.index ?? 0), spanMatch[1]);
-    }
-    break;
-  }
-
-  for (const match of line.matchAll(FORM4_SINGULAR_RE)) {
-    const backtickIndex = (match.index ?? 0) + match[0].length - match[1].length;
-    addSpan(backtickIndex, match[2]);
-  }
-
-  for (const match of line.matchAll(FORM4_PLURAL_RE)) {
+  for (const match of maskedPrefix.matchAll(FORM2_INLINE_USE_SKILLS_RE)) {
     let pos = (match.index ?? 0) + match[0].length;
-    while (pos < line.length) {
-      BACKTICK_SPAN_STICKY_RE.lastIndex = pos;
-      const spanMatch = BACKTICK_SPAN_STICKY_RE.exec(line);
-      if (!spanMatch) break;
-      addSpan(pos, spanMatch[1]);
-      pos = BACKTICK_SPAN_STICKY_RE.lastIndex;
+    let parenDepth = 0;
+
+    while (pos < maskedPrefix.length) {
+      const ch = maskedPrefix[pos];
+      if (ch === "\uE000") {
+        const span = allSpansByStart.get(pos);
+        if (span) {
+          addSpan(span);
+          pos = span.end;
+          continue;
+        }
+      } else if (ch === "(") {
+        parenDepth += 1;
+      } else if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+      } else if (ch === "|") {
+        break;
+      } else if (ch === "." && (pos + 1 === maskedPrefix.length || /\s/.test(maskedPrefix[pos + 1]))) {
+        break;
+      }
+      pos += 1;
+    }
+  }
+
+  for (const match of maskedPrefix.matchAll(FORM4_SINGULAR_RE)) {
+    const start = match.index ?? 0;
+    if (FORM4_EXCLUDED_PREFIX_RE.test(maskedPrefix.slice(0, start))) continue;
+    addSpan(singleSpansByStart.get(start + match[0].length));
+  }
+
+  for (const match of maskedPrefix.matchAll(FORM4_PLURAL_RE)) {
+    const start = match.index ?? 0;
+    if (FORM4_EXCLUDED_PREFIX_RE.test(maskedPrefix.slice(0, start))) continue;
+
+    let pos = start + match[0].length;
+    while (pos < maskedPrefix.length) {
+      const span = singleSpansByStart.get(pos);
+      if (!span) break;
+      addSpan(span);
+      pos = span.end;
 
       PLURAL_SEP_STICKY_RE.lastIndex = pos;
-      const sepMatch = PLURAL_SEP_STICKY_RE.exec(line);
+      const sepMatch = PLURAL_SEP_STICKY_RE.exec(maskedPrefix);
       if (!sepMatch) break;
       pos = PLURAL_SEP_STICKY_RE.lastIndex;
     }
   }
 
-  for (const match of line.matchAll(FORM5_AFTER_BACKTICK_RE)) {
-    addSpan(match.index ?? 0, match[2]);
+  for (const span of singleSpans) {
+    if (FORM5_AFTER_SPAN_RE.test(maskedPrefix.slice(span.end))) {
+      addSpan(span);
+    }
   }
 
   if (hits.length === 0) {
@@ -337,7 +480,7 @@ export function parseLineRefs(
 // Inline & BFS prompt expansion
 
 function invocationKey(filePath: string, args: readonly string[]): string {
-  return `${filePath}\0${args.join("\0")}`;
+  return args.length === 0 ? filePath : `${filePath}\0${args.length}\0${args.join("\0")}`;
 }
 
 export function expandSkillPrompt(
@@ -366,7 +509,11 @@ export function expandSkillPrompt(
   const queue: QueueEntry[] = [];
   const appendedSections: Array<{ label: string; body: string }> = [];
 
-  function expandStandaloneRef(currentSkill: Skill, ref: SkillRef, ancestors: ReadonlySet<string>): string | undefined {
+  function claimTarget(
+    currentSkill: Skill,
+    ref: SkillRef,
+    ancestors: ReadonlySet<string>,
+  ): { target: Skill; nextAncestors: ReadonlySet<string> } | undefined {
     const target = resolveSkill(ref.skillName, currentSkill, targetAgent, byName);
     if (!target?.body) return undefined;
     if (ancestors.has(target.filePath)) return undefined;
@@ -375,10 +522,16 @@ export function expandSkillPrompt(
     if (emittedKeys.has(key)) return undefined;
 
     emittedKeys.add(key);
-    const childBody = ref.args.length > 0 ? fillPromptBody(target.body, ref.args) : target.body;
     const nextAncestors = new Set(ancestors);
     nextAncestors.add(target.filePath);
-    return expandBodyLines(target, childBody, nextAncestors);
+    return { target, nextAncestors };
+  }
+
+  function expandStandaloneRef(currentSkill: Skill, ref: SkillRef, ancestors: ReadonlySet<string>): string | undefined {
+    const claimed = claimTarget(currentSkill, ref, ancestors);
+    if (!claimed) return undefined;
+    const childBody = ref.args.length > 0 ? fillPromptBody(claimed.target.body!, ref.args) : claimed.target.body!;
+    return expandBodyLines(claimed.target, childBody, claimed.nextAncestors);
   }
 
   function expandBodyLines(currentSkill: Skill, rawBody: string, ancestors: ReadonlySet<string>): string {
@@ -397,24 +550,22 @@ export function expandSkillPrompt(
       if (parsed.kind === "inline") {
         outputLines.push(line);
         for (const ref of parsed.refs) {
-          const target = resolveSkill(ref.skillName, currentSkill, targetAgent, byName);
-          if (!target?.body) continue;
-          if (ancestors.has(target.filePath)) continue;
-
-          const key = invocationKey(target.filePath, ref.args);
-          if (emittedKeys.has(key)) continue;
-
-          emittedKeys.add(key);
-          const nextAncestors = new Set(ancestors);
-          nextAncestors.add(target.filePath);
-          queue.push({ skill: target, label: ref.raw, args: ref.args, ancestors: nextAncestors });
+          const claimed = claimTarget(currentSkill, ref, ancestors);
+          if (!claimed) continue;
+          queue.push({ skill: claimed.target, label: ref.raw, args: ref.args, ancestors: claimed.nextAncestors });
         }
         continue;
       }
 
+      const trailingCr = line.endsWith("\r");
+
       if (parsed.kind === "standalone-single") {
         const expanded = expandStandaloneRef(currentSkill, parsed.refs[0], ancestors);
-        outputLines.push(expanded ?? line);
+        if (expanded === undefined) {
+          outputLines.push(line);
+        } else {
+          outputLines.push(trailingCr ? `${expanded.replace(/\r?\n/g, "\r\n")}\r` : expanded);
+        }
         continue;
       }
 
@@ -429,7 +580,12 @@ export function expandSkillPrompt(
           parts.push(`**Use skill:** \`${ref.raw}\``);
         }
       }
-      outputLines.push(expandedCount > 0 ? parts.join("\n\n") : line);
+      if (expandedCount === 0) {
+        outputLines.push(line);
+      } else {
+        const joined = parts.join("\n\n");
+        outputLines.push(trailingCr ? `${joined.replace(/\r?\n/g, "\r\n")}\r` : joined);
+      }
     }
 
     return outputLines.join("\n");
