@@ -42,8 +42,8 @@ When Codex Desktop App is the active paste target, paste actions use its rich sk
 | Paste without prefix  | `⌘⇧P`    | List action for skills without arguments                                           |
 | Paste arguments only  | `⌘⇧P`    | Argument-form action that pastes only filled argument values                       |
 | Paste without prefix  | `⌘⌥P`    | Argument-form action that pastes the invocation without the agent prefix           |
-| Paste filled prompt   | `⌘⇧V`    | Argument-form action that substitutes form values into the skill body              |
-| Paste as prompt       |          | Pastes the original skill body unchanged                                           |
+| Paste filled prompt   | `⌘⇧V`    | Argument-form action that fills form values and expands referenced skills          |
+| Paste as prompt       |          | Pastes the skill body with referenced skills recursively expanded                  |
 | Copy name             | `⌘C`     | Copies skill name without argument hints                                           |
 | Copy with arguments   | `⌘⇧C`    | Copies `skill-name <args>` to clipboard                                            |
 | Copy as slash command | `⌘/`     | Copies `/skill-name <args>`                                                        |
@@ -73,10 +73,14 @@ current selection into a short value immediately beneath the dropdown they expla
 
 - Changing agent on the skill form doesn't persist to skill search view (when using ESC-go back)
 
-When a skill has a body, the argument form also offers `Paste Filled Prompt`. It replaces `$ARGUMENTS`
-with all form values joined by spaces, and `$0`, `$1`, `$2`, etc. with positional form values —
-**zero-based, so `$0` is the first field in the argument hint**. Empty fields remain visible as
-placeholders like `<topic>` in the pasted prompt.
+When a skill has a body, `Paste as Prompt` (list, detail, and argument form) and `Paste Filled Prompt`
+(`⌘⇧V` in the argument form) recursively expand referenced skills into a self-contained prompt:
+standalone `Use skill(s)` lines are replaced inline, while inline, list, and table references keep
+their lines intact and append labeled `# Referenced skill:` sections at the bottom in breadth-first
+order. `Paste Filled Prompt` replaces `$ARGUMENTS` with all form values joined by spaces, and `$0`,
+`$1`, `$2`, etc. with positional form values — **zero-based, so `$0` is the first field in the argument
+hint** — before expanding referenced skills. Empty fields remain visible as placeholders like `<topic>`
+in the pasted prompt. `Show Detail` (`⌘D`) keeps the verbatim unexpanded skill text.
 
 # 🔵⋯ Preferences
 

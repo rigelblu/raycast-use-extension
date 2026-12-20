@@ -4,7 +4,7 @@ import type { Skill, Agent } from "./lib/types";
 import { formatCodexDesktopInvocation, formatSkillInvocation, getPastePrefix, withPrefix } from "./lib/invocation";
 import { detectPasteSurface, type PasteSurface } from "./lib/paste-target";
 import { getPrefs } from "./lib/preferences";
-import { fillPromptBody } from "./lib/prompt-template";
+import { expandSkillPrompt } from "./lib/prompt-expansion";
 import { parseArgumentHint, warningForArgumentHint } from "./lib/argument-hints";
 import { parseArgumentHelp, resolveArgumentHelp } from "./lib/argument-help";
 import { buildArgumentFormRows } from "./lib/argument-form-rows";
@@ -19,12 +19,14 @@ import {
 
 export function ArgumentForm({
   skill,
+  allSkills,
   targetAgentOverride,
   pasteSurface: initialPasteSurface = "default",
   onTargetAgentChange,
   onTargetAgentReset,
 }: {
   skill: Skill;
+  allSkills: Skill[];
   targetAgentOverride?: Agent;
   pasteSurface?: PasteSurface;
   onTargetAgentChange?: (agent: Agent) => void;
@@ -134,11 +136,6 @@ export function ArgumentForm({
 
   const argsText = useMemo(() => buildArgsText(), [parsedArgumentHint, selectedChoice, argValue, values]);
 
-  const promptPreview = useMemo(
-    () => (skill.body ? fillPromptBody(skill.body, collectPromptParts()) : ""),
-    [parsedArgumentHint, selectedChoice, argValue, values, skill.body],
-  );
-
   const availableAgents = Object.keys(AGENTS) as Agent[];
 
   useEffect(() => {
@@ -231,20 +228,24 @@ export function ArgumentForm({
             />
           )}
           {skill.body && (
-            <Action.Paste
+            <Action
               title="Paste Filled Prompt"
               icon={Icon.Document}
               shortcut={{ modifiers: ["cmd", "shift"], key: "v" }}
-              content={promptPreview}
-              onPaste={() => popToRoot()}
+              onAction={async () => {
+                await Clipboard.paste(expandSkillPrompt(skill, allSkills, selectedAgent, collectPromptParts()));
+                await popToRoot();
+              }}
             />
           )}
           {skill.body && (
-            <Action.Paste
+            <Action
               title="Paste as Prompt"
               icon={Icon.Document}
-              content={skill.body}
-              onPaste={() => popToRoot()}
+              onAction={async () => {
+                await Clipboard.paste(expandSkillPrompt(skill, allSkills, selectedAgent));
+                await popToRoot();
+              }}
             />
           )}
           <Action.CopyToClipboard
