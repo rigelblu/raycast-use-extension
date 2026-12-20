@@ -52,6 +52,15 @@ When Codex Desktop App is the active paste target, paste actions use its rich sk
 | Open skill file       | `⌘O`     | Opens the SKILL.md file in your default editor                                     |
 | Open preferences      | `⌘;`     | Opens extension preferences                                                        |
 
+When a skill has a body, `Paste as Prompt` (list, detail, and argument form) and `Paste Filled Prompt`
+(`⌘⇧V` in the argument form) recursively expand referenced skills into a self-contained prompt:
+standalone `Use skill(s)` lines are replaced inline, while inline, list, and table references keep
+their lines intact and append labeled `# Referenced skill:` sections at the bottom in breadth-first
+order. `Paste Filled Prompt` replaces `$ARGUMENTS` with all form values joined by spaces, and `$0`,
+`$1`, `$2`, etc. with positional form values — **zero-based, so `$0` is the first field in the argument
+hint** — before expanding referenced skills. Empty fields remain visible as placeholders like `<topic>`
+in the pasted prompt. `Show Detail` (`⌘D`) keeps the verbatim unexpanded skill text.
+
 # 🔵⋯ Argument Form
 
 Skills with argument hints automatically show a guided form when you press `Enter`:
@@ -72,15 +81,6 @@ current selection into a short value immediately beneath the dropdown they expla
 # 🔵⋯ Limitations
 
 - Changing agent on the skill form doesn't persist to skill search view (when using ESC-go back)
-
-When a skill has a body, `Paste as Prompt` (list, detail, and argument form) and `Paste Filled Prompt`
-(`⌘⇧V` in the argument form) recursively expand referenced skills into a self-contained prompt:
-standalone `Use skill(s)` lines are replaced inline, while inline, list, and table references keep
-their lines intact and append labeled `# Referenced skill:` sections at the bottom in breadth-first
-order. `Paste Filled Prompt` replaces `$ARGUMENTS` with all form values joined by spaces, and `$0`,
-`$1`, `$2`, etc. with positional form values — **zero-based, so `$0` is the first field in the argument
-hint** — before expanding referenced skills. Empty fields remain visible as placeholders like `<topic>`
-in the pasted prompt. `Show Detail` (`⌘D`) keeps the verbatim unexpanded skill text.
 
 # 🔵⋯ Preferences
 
