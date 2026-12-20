@@ -15,6 +15,7 @@ import { loadAllSkills } from "./lib/skill-discovery";
 import type { Skill, Agent } from "./lib/types";
 import { getPrefs, type CommandPreferences } from "./lib/preferences";
 import { formatSkillInvocation, formatSkillPasteContent, formatSkillPastePreview } from "./lib/invocation";
+import { expandSkillPrompt } from "./lib/prompt-expansion";
 import { detectPasteSurface, type PasteSurface } from "./lib/paste-target";
 import { AGENTS, normalizeAgent, getSourceName } from "./lib/agent-config";
 import { ArgumentForm } from "./argument-form";
@@ -169,6 +170,7 @@ export default function SearchSkills() {
           <SkillListItem
             key={`${skill.agent}:${skill.filePath}`}
             skill={skill}
+            allSkills={allSkills}
             selectedAgent={selectedAgent}
             targetAgentOverride={targetAgentOverride}
             pasteSurface={pasteSurface}
@@ -212,6 +214,7 @@ function AgentDropdown({
 
 function SkillListItem({
   skill,
+  allSkills,
   selectedAgent,
   targetAgentOverride,
   pasteSurface,
@@ -220,6 +223,7 @@ function SkillListItem({
   onPop,
 }: {
   skill: Skill;
+  allSkills: Skill[];
   selectedAgent: string;
   targetAgentOverride?: Agent;
   pasteSurface: PasteSurface;
@@ -261,6 +265,7 @@ function SkillListItem({
               target={
                 <ArgumentForm
                   skill={skill}
+                  allSkills={allSkills}
                   targetAgentOverride={visibleAgentOverride}
                   pasteSurface={pasteSurface}
                   onTargetAgentChange={onTargetAgentChange}
@@ -318,7 +323,7 @@ function SkillListItem({
               title="Paste as Prompt"
               icon={Icon.Document}
               onAction={async () => {
-                await Clipboard.paste(skill.body ?? "");
+                await Clipboard.paste(expandSkillPrompt(skill, allSkills, targetAgent));
               }}
             />
           )}
@@ -349,6 +354,7 @@ function SkillListItem({
             target={
               <SkillDetailView
                 skill={skill}
+                allSkills={allSkills}
                 targetAgentOverride={visibleAgentOverride}
                 pasteSurface={pasteSurface}
                 onTargetAgentChange={onTargetAgentChange}
@@ -418,6 +424,7 @@ function buildDetailMarkdown(
 
 function SkillDetailView({
   skill,
+  allSkills,
   targetAgentOverride,
   pasteSurface,
   onTargetAgentChange,
@@ -425,6 +432,7 @@ function SkillDetailView({
   onPop,
 }: {
   skill: Skill;
+  allSkills: Skill[];
   targetAgentOverride?: Agent;
   pasteSurface: PasteSurface;
   onTargetAgentChange: (agent: Agent) => void;
@@ -456,6 +464,7 @@ function SkillDetailView({
               target={
                 <ArgumentForm
                   skill={skill}
+                  allSkills={allSkills}
                   targetAgentOverride={targetAgentOverride}
                   pasteSurface={pasteSurface}
                   onTargetAgentChange={onTargetAgentChange}
@@ -466,11 +475,13 @@ function SkillDetailView({
             />
           )}
           {skill.body && (
-            <Action.Paste
+            <Action
               title="Paste as Prompt"
               icon={Icon.Document}
-              content={skill.body}
-              onPaste={() => popToRoot()}
+              onAction={async () => {
+                await Clipboard.paste(expandSkillPrompt(skill, allSkills, targetAgent));
+                await popToRoot();
+              }}
             />
           )}
           <Action.CopyToClipboard
