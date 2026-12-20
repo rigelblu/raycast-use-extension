@@ -1,7 +1,7 @@
 import { fillPromptBody } from "./prompt-template";
 import type { Agent, Skill } from "./types";
 
-export interface SkillRef {
+interface SkillRef {
   raw: string;
   skillName: string;
   args: string[];
@@ -44,13 +44,13 @@ const STANDALONE_SINGLE_HEAD_RE = /^\*{0,2}use skill:?\*{0,2}:?\s+$/i;
 const STANDALONE_PLURAL_HEAD_RE = /^\*{0,2}use skills:?\*{0,2}:?\s+/i;
 const PLURAL_REMAINDER_RE = /^(?:[\s,;]|(?:\b(?:and|then)\b))*$/i;
 const LIST_BLOCK_HEADER_RE =
-  /\buse skills?\*{0,2}(?::\*{0,2}|(?:\s*,\s*in order|\s*\([^)\uE000]*\))\*{0,2}:\*{0,2})(?:\s*\([^)\uE000]*\))?\s*$/i;
-const FORM1_INLINE_USE_SKILL_RE = /(?<!\w)\*{0,2}\buse skill:?\*{0,2}:?\s*(?=\uE000)/gi;
-const FORM2_INLINE_USE_SKILLS_RE = /(?<!\w)\*{0,2}\buse skills(?::\*{0,2}|\*{0,2}:|\*{0,2}\s+(?=\uE000))/gi;
-const FORM4_SINGULAR_RE = /\bskill\b[:\s*]*(?=\uE000)/gi;
-const FORM4_PLURAL_RE = /\bskills\b[:\s*]*(?=\uE000)/gi;
-const FORM4_EXCLUDED_PREFIX_RE = /[a-z]*use\s*\*{0,2}$/i;
+  /(?<!-)\buse skills?\*{0,2}(?::\*{0,2}|(?:\s*,\s*in order|\s*\([^)\uE000]*\))\*{0,2}:\*{0,2})(?:\s*\([^)\uE000]*\))?\s*$/i;
+const FORM1_INLINE_USE_SKILL_RE = /(?<![\w-])\*{0,2}(?<!-)\buse skill:?\*{0,2}:?\s*(?=\uE000)/gi;
+const FORM2_INLINE_USE_SKILLS_RE = /(?<![\w-])\*{0,2}(?<!-)\buse skills(?::\*{0,2}|\*{0,2}:|\*{0,2}\s+(?=\uE000))/gi;
+const FORM4_SINGULAR_RE = /(?<!-)\bskill\b[:\s*]*(?=\uE000)/gi;
+const FORM4_PLURAL_RE = /(?<!-)\bskills\b[:\s*]*(?=\uE000)/gi;
 const FORM5_AFTER_SPAN_RE = /^\s*\*{0,2}skills?\b(?!-)/i;
+const SENTENCE_END_TRAIL_RE = /^[*"'_]*(?:$|\s)/;
 const PLURAL_SEP_STICKY_RE = /(?:[\s,;]+|\b(?:and|then)\b)+/iy;
 const COMMENTARY_DASH_RE = /\s[—–]\s/;
 
@@ -148,9 +148,6 @@ export function resolveSkill(
     if (sibling) return sibling;
   }
 
-  const primaryAgentMatch = candidates.find((candidate) => candidate.agent === targetAgent);
-  if (primaryAgentMatch) return primaryAgentMatch;
-
   const agentMatch = candidates.find((candidate) => (candidate.agents ?? [candidate.agent]).includes(targetAgent));
   if (agentMatch) return agentMatch;
 
@@ -178,9 +175,23 @@ function measureIndent(line: string): number {
   return indent;
 }
 
+function endsWithUsePrefix(text: string, index: number): boolean {
+  let i = index;
+  let stars = 0;
+  while (i > 0 && stars < 2 && text[i - 1] === "*") {
+    i -= 1;
+    stars += 1;
+  }
+  while (i > 0 && /\s/.test(text[i - 1])) {
+    i -= 1;
+  }
+  return i >= 3 && text.slice(i - 3, i).toLowerCase() === "use";
+}
+
 function scanInlineCodeSpans(line: string): { spans: InlineCodeSpan[]; masked: string } {
+  const safeLine = line.includes("\uE000") ? line.replace(/\uE000/g, "\uFFFD") : line;
   if (!line.includes("`")) {
-    return { spans: [], masked: line };
+    return { spans: [], masked: safeLine };
   }
 
   const spans: InlineCodeSpan[] = [];
@@ -230,17 +241,17 @@ function scanInlineCodeSpans(line: string): { spans: InlineCodeSpan[]; masked: s
   }
 
   if (spans.length === 0) {
-    return { spans, masked: line };
+    return { spans, masked: safeLine };
   }
 
   let masked = "";
   let cursor = 0;
   for (const span of spans) {
-    masked += line.slice(cursor, span.start);
+    masked += safeLine.slice(cursor, span.start);
     masked += "\uE000".repeat(span.end - span.start);
     cursor = span.end;
   }
-  masked += line.slice(cursor);
+  masked += safeLine.slice(cursor);
 
   return { spans, masked };
 }
@@ -411,8 +422,10 @@ function parseLineRefs(rawLine: string, parserState: ParserState, knownNames: Re
     addSpan(singleSpansByStart.get((match.index ?? 0) + match[0].length));
   }
 
+  let scannedUntil = 0;
   for (const match of maskedPrefix.matchAll(FORM2_INLINE_USE_SKILLS_RE)) {
     let pos = (match.index ?? 0) + match[0].length;
+    if (pos < scannedUntil) continue;
     let parenDepth = 0;
 
     while (pos < maskedPrefix.length) {
@@ -431,22 +444,29 @@ function parseLineRefs(rawLine: string, parserState: ParserState, knownNames: Re
         parenDepth -= 1;
       } else if (ch === "|") {
         break;
-      } else if (ch === "." && (pos + 1 === maskedPrefix.length || /\s/.test(maskedPrefix[pos + 1]))) {
+      } else if (
+        parenDepth === 0 &&
+        (ch === "." || ch === "!" || ch === "?") &&
+        SENTENCE_END_TRAIL_RE.test(maskedPrefix.slice(pos + 1, pos + 5))
+      ) {
         break;
       }
       pos += 1;
+    }
+    if (pos > scannedUntil) {
+      scannedUntil = pos;
     }
   }
 
   for (const match of maskedPrefix.matchAll(FORM4_SINGULAR_RE)) {
     const start = match.index ?? 0;
-    if (FORM4_EXCLUDED_PREFIX_RE.test(maskedPrefix.slice(0, start))) continue;
+    if (endsWithUsePrefix(maskedPrefix, start)) continue;
     addSpan(singleSpansByStart.get(start + match[0].length));
   }
 
   for (const match of maskedPrefix.matchAll(FORM4_PLURAL_RE)) {
     const start = match.index ?? 0;
-    if (FORM4_EXCLUDED_PREFIX_RE.test(maskedPrefix.slice(0, start))) continue;
+    if (endsWithUsePrefix(maskedPrefix, start)) continue;
 
     let pos = start + match[0].length;
     while (pos < maskedPrefix.length) {
@@ -536,6 +556,7 @@ export function expandSkillPrompt(
 
   function expandBodyLines(currentSkill: Skill, rawBody: string, ancestors: ReadonlySet<string>): string {
     const parserState = createParserState();
+    const bodyHasCrlf = rawBody.includes("\r\n");
     const lines = rawBody.split("\n");
     const outputLines: string[] = [];
 
@@ -564,7 +585,8 @@ export function expandSkillPrompt(
         if (expanded === undefined) {
           outputLines.push(line);
         } else {
-          outputLines.push(trailingCr ? `${expanded.replace(/\r?\n/g, "\r\n")}\r` : expanded);
+          const normalized = bodyHasCrlf ? expanded.replace(/\r?\n/g, "\r\n") : expanded;
+          outputLines.push(trailingCr ? `${normalized}\r` : normalized);
         }
         continue;
       }
@@ -584,7 +606,8 @@ export function expandSkillPrompt(
         outputLines.push(line);
       } else {
         const joined = parts.join("\n\n");
-        outputLines.push(trailingCr ? `${joined.replace(/\r?\n/g, "\r\n")}\r` : joined);
+        const normalized = bodyHasCrlf ? joined.replace(/\r?\n/g, "\r\n") : joined;
+        outputLines.push(trailingCr ? `${normalized}\r` : normalized);
       }
     }
 
@@ -604,8 +627,11 @@ export function expandSkillPrompt(
     return expandedRoot;
   }
 
+  const eol = rootBody.includes("\r\n") ? "\r\n" : "\n";
   return [
     expandedRoot,
-    ...appendedSections.map((section) => `---\n\n# Referenced skill: \`${section.label}\`\n\n${section.body}`),
-  ].join("\n\n");
+    ...appendedSections.map(
+      (section) => `---${eol}${eol}# Referenced skill: \`${section.label}\`${eol}${eol}${section.body}`,
+    ),
+  ].join(`${eol}${eol}`);
 }
