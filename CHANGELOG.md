@@ -7,6 +7,12 @@ title: Changelog
 
 ---
 
+# 🔵⋯ v0.23.0 (2026-12-20)
+## 🟠⋯ Added
+- 2026-12-20 - feat (user need) | paste a skill as a self-contained prompt with its referenced skills expanded (#use-73) [@use]
+
+---
+
 # 🔵⋯ v0.22.0 (2026-10-09)
 ## 🟠⋯ Added
 - 2026-10-09 - feat (user need) | paste a pi skill with its `/skill:` prefix instead of typing it myself (#use-72) [@use]
