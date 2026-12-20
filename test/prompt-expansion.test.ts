@@ -48,6 +48,12 @@ test("replaces standalone single Use skill directives inline without wrapper hea
     expandSkillPrompt(crlfParent, [crlfParent, multiLineChild], "claude-code"),
     "Intro\r\nLine A\r\nLine B\r\nOutro",
   );
+
+  const trimmedCrlfParent = makeSkill("crlf-eof", "Intro\r\n**Use skill:** `multi`");
+  assert.equal(
+    expandSkillPrompt(trimmedCrlfParent, [trimmedCrlfParent, multiLineChild], "claude-code"),
+    "Intro\r\nLine A\r\nLine B",
+  );
 });
 
 test("handles standalone plural directives with comma, and, then, partial expansion, and 0-expanded verbatim fallback", () => {
@@ -187,16 +193,20 @@ test("bounds Form 2 scans, ignores paired backtick misalignment and double-backt
   const vcs = makeSkill("vcs-change-summary", "VCS BODY");
   const expected = makeSkill("design-feat-expected-results", "EXPECTED BODY");
   const prj = makeSkill("prj-use", "PRJ BODY");
+  const dotSkill = makeSkill("dot-skill", "DOT BODY");
+  const bangSkill = makeSkill("bang-skill", "BANG BODY");
 
   const root = makeSkill(
     "root",
     [
       "Run via skill `review-adversarial` and the `wrangler` skill.",
-      "Inline plural — **Use skills:** `design-q-reflect` (with parens) and `what-would` for context, ignoring `unknown-name`.",
+      "Inline plural — **Use skills:** `design-q-reflect` (e.g. for context) and `what-would`, ignoring `unknown-name`.",
       "- Keep each row concise (**Use skills:** `mindset-as-user-needs`, `vcs-change-summary`). Other sections live elsewhere (`design-feat-expected-results`).",
       "| **Use skills:** `prj-use` | unrelated `ignored-skill` | **Use skills:** `how-you-know-eng` |",
+      "**Use skills: `dot-skill`.** Then mention `ignored-skill`! Also **Use skills:** `bang-skill`! Never run `ignored-skill`?",
       "Code lenses — skills `eng-simplify`, `reduce-entropy-code`.",
       "Agents that use skills can run `ignored-skill` or `learn`.",
+      "Do not match non-skill `ignored-skill`, per-skill `ignored-skill`, sub-skills `ignored-skill`, or re-use skill `ignored-skill`.",
       "Do not match because skill `ignored-skill`, because **skill** `ignored-skill`, reuse **skill** `ignored-skill`, or `(see `ignored-skill`)`.",
       "Check `review-design-skill` learn `something`, `~/.agents/skills` learn `more`, `foo` learn `skill-a`, and `foo use skills:` learn `bar`.",
       "Example: ``**Use skill:** `ignored-skill` `` stays literal.",
@@ -207,7 +217,7 @@ test("bounds Form 2 scans, ignores paired backtick misalignment and double-backt
 
   const result = expandSkillPrompt(
     root,
-    [root, a, b, c, d, e, f, g, h, learn, mind, vcs, expected, prj],
+    [root, a, b, c, d, e, f, g, h, learn, mind, vcs, expected, prj, dotSkill, bangSkill],
     "claude-code",
   );
   const headings = [...result.matchAll(/^# Referenced skill: `([^`]+)`$/gm)].map((m) => m[1]);
@@ -220,12 +230,45 @@ test("bounds Form 2 scans, ignores paired backtick misalignment and double-backt
     "vcs-change-summary",
     "prj-use",
     "how-you-know-eng",
+    "dot-skill",
+    "bang-skill",
     "eng-simplify",
     "reduce-entropy-code",
   ]);
   assert.ok(!result.includes("LEARN BODY"));
   assert.ok(!result.includes("EXPECTED BODY"));
   assert.ok(!result.includes("IGNORED"));
+});
+
+test("keeps literal U+E000 glyphs uncorrupted and stays linear on repeated inline matches", () => {
+  const a = makeSkill("skill-a", "BODY A");
+  const b = makeSkill("skill-b", "BODY B");
+
+  const puaStandalone = makeSkill("pua-1", "Use skills \uE000 and `skill-a`");
+  assert.equal(expandSkillPrompt(puaStandalone, [puaStandalone, a], "claude-code"), puaStandalone.body);
+
+  const puaMiddle = makeSkill("pua-2", "**Use skills:** `skill-a` \uE000 `skill-b`");
+  const puaMiddleResult = expandSkillPrompt(puaMiddle, [puaMiddle, a, b], "claude-code");
+  assert.ok(puaMiddleResult.startsWith("**Use skills:** `skill-a` \uE000 `skill-b`"));
+  assert.ok(puaMiddleResult.includes("# Referenced skill: `skill-a`"));
+  assert.ok(puaMiddleResult.includes("# Referenced skill: `skill-b`"));
+
+  const puaHeader = makeSkill("pua-3", "**Use skills:** (\uE000 note)\n- `skill-a`");
+  assert.ok(expandSkillPrompt(puaHeader, [puaHeader, a], "claude-code").includes("# Referenced skill: `skill-a`"));
+
+  const puaForm2 = makeSkill("pua-4", "Note: Use skills \uE000 and `skill-a`");
+  assert.equal(expandSkillPrompt(puaForm2, [puaForm2, a], "claude-code"), puaForm2.body);
+
+  for (const body of [
+    "skills `skill-a` ".repeat(5_000),
+    "skill `skill-a` ".repeat(5_000),
+    `${"use skills: ".repeat(5_000)}\`skill-a\``,
+  ]) {
+    const perfSkill = makeSkill("perf", body);
+    const started = performance.now();
+    expandSkillPrompt(perfSkill, [perfSkill, a], "claude-code");
+    assert.ok(performance.now() - started < 100, "inline scan must remain linear on repeated matches");
+  }
 });
 
 test("ignores directives inside 3-backtick, 4-backtick, and tilde fences without falsely opening fences on inline triple backticks", () => {
@@ -350,15 +393,20 @@ test("deduplicates across standalone and appendix using unified emittedKeys whil
   assert.equal(expandSkillPrompt(bareVsEmptyArg, [bareVsEmptyArg, shared], "claude-code"), "SHARED($0)\n\nSHARED()");
 });
 
-test("resolves duplicate skill names locality-first, then dedicated targetAgent, then shared targetAgent, then fallback", () => {
+test("resolves duplicate skill names locality-first, then targetAgent in loadAllSkills order, then fallback", () => {
   const projectCaller = makeSkill("caller", "**Use skill:** `helper`", {
     agent: "customProject1",
     filePath: "/proj/skills/caller/SKILL.md",
   });
   const sharedHelper = makeSkill("helper", "SHARED HELPER", {
     agent: "amp",
-    agents: ["amp", "claude-code", "gemini"],
+    agents: ["amp", "claude-code", "codex", "gemini"],
     filePath: "/Users/me/.agents/skills/helper/SKILL.md",
+  });
+  const geminiCaller = makeSkill("gem-caller", "**Use skill:** `helper`", {
+    agent: "gemini",
+    agents: ["gemini"],
+    filePath: "/Users/me/.gemini/skills/gem-caller/SKILL.md",
   });
   const geminiHelper = makeSkill("helper", "GEMINI HELPER", {
     agent: "gemini",
@@ -369,12 +417,9 @@ test("resolves duplicate skill names locality-first, then dedicated targetAgent,
     agent: "customProject1",
     filePath: "/proj/skills/helper/SKILL.md",
   });
-  const codexUserHelper = makeSkill("helper", "CODEX USER HELPER", {
-    agent: "codex",
-    filePath: "/Users/me/.codex/skills/helper/SKILL.md",
-  });
   const codexCuratedHelper = makeSkill("helper", "CODEX CURATED HELPER", {
     agent: "codex",
+    agents: ["codex"],
     filePath: "/Users/me/.codex/vendor_imports/skills/skills/.curated/helper/SKILL.md",
   });
 
@@ -382,22 +427,18 @@ test("resolves duplicate skill names locality-first, then dedicated targetAgent,
     expandSkillPrompt(projectCaller, [projectCaller, sharedHelper, projectHelper], "claude-code"),
     "PROJECT HELPER",
   );
+  assert.equal(
+    expandSkillPrompt(geminiCaller, [geminiCaller, sharedHelper, geminiHelper], "gemini"),
+    "GEMINI HELPER",
+  );
 
   const externalCaller = makeSkill("ext", "**Use skill:** `helper`", {
     agent: "codex",
     filePath: "/other/skills/ext/SKILL.md",
   });
   assert.equal(
-    expandSkillPrompt(externalCaller, [externalCaller, sharedHelper, geminiHelper], "gemini"),
-    "GEMINI HELPER",
-  );
-  assert.equal(
-    expandSkillPrompt(externalCaller, [externalCaller, sharedHelper, geminiHelper], "claude-code"),
+    expandSkillPrompt(externalCaller, [externalCaller, sharedHelper, codexCuratedHelper], "codex"),
     "SHARED HELPER",
-  );
-  assert.equal(
-    expandSkillPrompt(externalCaller, [externalCaller, codexUserHelper, codexCuratedHelper], "codex"),
-    "CODEX USER HELPER",
   );
 
   const byName = new Map<string, Skill[]>([

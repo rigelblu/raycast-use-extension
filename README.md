@@ -56,10 +56,14 @@ When a skill has a body, `Paste as Prompt` (list, detail, and argument form) and
 (`⌘⇧V` in the argument form) recursively expand referenced skills into a self-contained prompt:
 standalone `Use skill(s)` lines are replaced inline, while inline, list, and table references keep
 their lines intact and append labeled `# Referenced skill:` sections at the bottom in breadth-first
-order. `Paste Filled Prompt` replaces `$ARGUMENTS` with all form values joined by spaces, and `$0`,
-`$1`, `$2`, etc. with positional form values — **zero-based, so `$0` is the first field in the argument
-hint** — before expanding referenced skills. Empty fields remain visible as placeholders like `<topic>`
-in the pasted prompt. `Show Detail` (`⌘D`) keeps the verbatim unexpanded skill text.
+order. Expansion recognizes backticked skill references introduced or followed by `skill`/`skills`
+(`Use skill(s):`, `Use skills:` list blocks, ``skill `name` ``, and `` `name` skill ``) outside fenced
+code blocks while leaving bare backticks untouched, substitutes arguments passed inside child
+directives in both actions, deduplicates repeated invocations, and breaks cycles cleanly. `Paste
+Filled Prompt` replaces `$ARGUMENTS` with all form values joined by spaces, and `$0`, `$1`, `$2`,
+etc. with positional form values — **zero-based, so `$0` is the first field in the argument hint** —
+before expanding referenced skills. Empty fields remain visible as placeholders like `<topic>` in the
+pasted prompt. `Show Detail` (`⌘D`) keeps the verbatim unexpanded skill text.
 
 # 🔵⋯ Argument Form
 
